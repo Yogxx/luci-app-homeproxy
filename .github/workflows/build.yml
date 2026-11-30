@@ -31,13 +31,11 @@ jobs:
       matrix:
         include:
           - name: "snapshot (APK)"
-            version: "snapshot"
+            version: "snapshot"   # atau series rilis, misal "25.12"
             pkg_format: apk
-            sdk_url: "https://downloads.openwrt.org/snapshots/targets/x86/64/openwrt-sdk-x86-64_gcc-14.4.0_musl.Linux-x86_64.tar.zst"
-          - name: "24.10.8 (IPK)"
-            version: "24.10.8"
+          - name: "24.10 (IPK)"
+            version: "24.10"      # series; patch terbaru dicari otomatis
             pkg_format: ipk
-            sdk_url: "https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/openwrt-sdk-24.10.8-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst"
 
     steps:
       - name: Checkout package source
@@ -51,9 +49,27 @@ jobs:
           sudo apt-get install -y build-essential libncurses-dev zlib1g-dev \
             gawk git gettext libssl-dev python3 rsync unzip file wget zstd
 
+      - name: Resolve SDK URL
+        id: sdk
+        run: |
+          if [ "${{ matrix.version }}" = "snapshot" ]; then
+            ver="snapshot"
+            base="https://downloads.openwrt.org/snapshots/targets/x86/64"
+          else
+            ver=$(curl -fsSL https://downloads.openwrt.org/releases/ \
+              | grep -oE "${{ matrix.version }}\.[0-9]+/" | tr -d '/' | sort -Vu | tail -1)
+            [ -n "$ver" ] || { echo "Rilis ${{ matrix.version }}.x nggak ketemu"; exit 1; }
+            base="https://downloads.openwrt.org/releases/${ver}/targets/x86/64"
+          fi
+          file=$(curl -fsSL "${base}/sha256sums" | grep -oE 'openwrt-sdk-[^ *]+\.tar\.zst' | head -1)
+          [ -n "$file" ] || { echo "SDK nggak ketemu di ${base}"; exit 1; }
+          echo "SDK: ${base}/${file}"
+          echo "url=${base}/${file}" >> "$GITHUB_OUTPUT"
+          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
+
       - name: Download and extract SDK
         run: |
-          wget -q "${{ matrix.sdk_url }}" -O sdk.tar.zst
+          wget -q "${{ steps.sdk.outputs.url }}" -O sdk.tar.zst
           mkdir -p sdk
           tar --use-compress-program=unzstd -xf sdk.tar.zst -C sdk --strip-components=1
 
@@ -64,9 +80,9 @@ jobs:
           path: |
             sdk/staging_dir
             sdk/build_dir
-          key: sdk-${{ matrix.version }}-${{ matrix.pkg_format }}-x86_64-${{ hashFiles('package-src/Makefile') }}
+          key: sdk-${{ steps.sdk.outputs.ver }}-${{ matrix.pkg_format }}-x86_64-${{ hashFiles('package-src/Makefile') }}
           restore-keys: |
-            sdk-${{ matrix.version }}-${{ matrix.pkg_format }}-x86_64-
+            sdk-${{ steps.sdk.outputs.ver }}-${{ matrix.pkg_format }}-x86_64-
 
       - name: Update and install feeds
         working-directory: sdk
@@ -100,7 +116,7 @@ jobs:
           find sdk/bin -type f -name "${PKG_NAME}*.${ext}" -exec cp {} artifacts/ \;
           for f in artifacts/*."${ext}"; do
             base="$(basename "$f" ".${ext}")"
-            mv "$f" "artifacts/${base}_openwrt-${{ matrix.version }}.${ext}"
+            mv "$f" "artifacts/${base}_openwrt-${{ steps.sdk.outputs.ver }}.${ext}"
           done
           ls -la artifacts/
 
@@ -132,9 +148,11 @@ jobs:
           name: luci-app-homeproxy v${{ needs.version.outputs.ver }}
           body: |
             Package: luci-app-homeproxy
-            - IPK: OpenWrt 24.10.8
+            - IPK: OpenWrt 24.10 (patch terbaru saat build)
             - APK: OpenWrt snapshot
+            Versi OpenWrt persisnya ada di akhiran nama file (_openwrt-<versi>).
           files: artifacts/*
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
