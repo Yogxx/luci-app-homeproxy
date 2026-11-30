@@ -110,7 +110,7 @@ jobs:
           m = re.search(r'^LUCI_DEPENDS:=(?:[^\n]*\\\n)*[^\n]*\n?', s, re.M)
           if not m:
               print("LUCI_DEPENDS nggak ada, skip"); raise SystemExit
-          deps = [d.lstrip('+') for d in m.group(0).split(':=', 1)[1].replace('\\', ' ').split()]
+          deps = [d.lstrip('+') + ' (>=0)' for d in m.group(0).split(':=', 1)[1].replace('\\', ' ').split()]
           s = s.replace(m.group(0), '', 1)
           e = re.search(r'^LUCI_EXTRA_DEPENDS:=(.*)$', s, re.M)
           if e:
