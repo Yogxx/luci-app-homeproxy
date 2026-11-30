@@ -1,0 +1,140 @@
+name: Build luci-app-homeproxy (IPK + APK)
+
+on:
+  workflow_dispatch:
+
+env:
+  PKG_NAME: luci-app-homeproxy
+
+jobs:
+  version:
+    name: Read version from Makefile
+    runs-on: ubuntu-latest
+    outputs:
+      ver: ${{ steps.v.outputs.ver }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          ver=$(grep -m1 '^PKG_VERSION:=' Makefile | cut -d= -f2 | tr -d ' \r')
+          rel=$(grep -m1 '^PKG_RELEASE:=' Makefile | cut -d= -f2 | tr -d ' \r')
+          [ -n "$ver" ] || { echo "PKG_VERSION nggak ketemu di Makefile"; exit 1; }
+          echo "ver=${ver}-r${rel:-1}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "snapshot (APK)"
+            version: "snapshot"
+            pkg_format: apk
+            sdk_url: "https://downloads.openwrt.org/snapshots/targets/x86/64/openwrt-sdk-x86-64_gcc-14.4.0_musl.Linux-x86_64.tar.zst"
+          - name: "24.10.8 (IPK)"
+            version: "24.10.8"
+            pkg_format: ipk
+            sdk_url: "https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/openwrt-sdk-24.10.8-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst"
+
+    steps:
+      - name: Checkout package source
+        uses: actions/checkout@v4
+        with:
+          path: package-src
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev \
+            gawk git gettext libssl-dev python3 rsync unzip file wget zstd
+
+      - name: Download and extract SDK
+        run: |
+          wget -q "${{ matrix.sdk_url }}" -O sdk.tar.zst
+          mkdir -p sdk
+          tar --use-compress-program=unzstd -xf sdk.tar.zst -C sdk --strip-components=1
+
+      - name: Cache SDK feeds/build state
+        if: matrix.version != 'snapshot'
+        uses: actions/cache@v4
+        with:
+          path: |
+            sdk/staging_dir
+            sdk/build_dir
+          key: sdk-${{ matrix.version }}-${{ matrix.pkg_format }}-x86_64-${{ hashFiles('package-src/Makefile') }}
+          restore-keys: |
+            sdk-${{ matrix.version }}-${{ matrix.pkg_format }}-x86_64-
+
+      - name: Update and install feeds
+        working-directory: sdk
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Add package into luci feed (so ../../luci.mk resolves)
+        working-directory: sdk
+        run: |
+          mkdir -p feeds/luci/applications/${PKG_NAME}
+          cp -r ../package-src/. feeds/luci/applications/${PKG_NAME}/
+          rm -rf feeds/luci/applications/${PKG_NAME}/.github
+          rm -rf package/${PKG_NAME}
+          ln -sf ../feeds/luci/applications/${PKG_NAME} package/${PKG_NAME}
+
+      - name: Build package only
+        working-directory: sdk
+        run: |
+          make defconfig
+          for i in 1 2 3; do
+            make package/${PKG_NAME}/compile V=s -j1 && break
+            echo "Build attempt $i failed, retrying in 15s..."
+            sleep 15
+          done
+
+      - name: Collect built package
+        run: |
+          mkdir -p artifacts
+          ext="${{ matrix.pkg_format }}"
+          find sdk/bin -type f -name "${PKG_NAME}*.${ext}" -exec cp {} artifacts/ \;
+          for f in artifacts/*."${ext}"; do
+            base="$(basename "$f" ".${ext}")"
+            mv "$f" "artifacts/${base}_openwrt-${{ matrix.version }}.${ext}"
+          done
+          ls -la artifacts/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PKG_NAME }}-${{ matrix.pkg_format }}-${{ matrix.version }}
+          path: artifacts/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ env.PKG_NAME }}-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.version.outputs.ver }}
+          name: luci-app-homeproxy v${{ needs.version.outputs.ver }}
+          body: |
+            Package: luci-app-homeproxy
+            - IPK: OpenWrt 24.10.8
+            - APK: OpenWrt snapshot
+          files: artifacts/*
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
