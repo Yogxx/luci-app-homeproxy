@@ -1,0 +1,48 @@
+name: Sync luci-app-homeproxy from kenzok8/small
+
+on:
+  schedule:
+    - cron: '0 0 * * 0'   # tiap Minggu jam 00:00 UTC
+  workflow_dispatch:        # bisa trigger manual juga
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          fetch-depth: 0
+
+      - name: Sparse checkout upstream
+        run: |
+          git clone --depth 1 --branch master --filter=blob:none --sparse \
+            https://github.com/kenzok8/small.git /tmp/upstream
+          cd /tmp/upstream
+          git sparse-checkout set luci-app-homeproxy
+          echo "UPSTREAM_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Sync files (exclude .git and workflow)
+        run: |
+          test -d /tmp/upstream/luci-app-homeproxy || { echo "Folder upstream nggak ketemu"; exit 1; }
+          rsync -av --delete \
+            --exclude '.git' \
+            --exclude '.github' \
+            /tmp/upstream/luci-app-homeproxy/ ./
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: sync from kenzok8/small@${UPSTREAM_SHA} ($(date -u +%Y-%m-%d))"
+            git push
+          else
+            echo "No changes to sync."
+          fi
+          
