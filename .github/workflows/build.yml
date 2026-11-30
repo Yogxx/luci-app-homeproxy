@@ -24,6 +24,7 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -99,15 +100,36 @@ jobs:
           rm -rf package/${PKG_NAME}
           ln -sf ../feeds/luci/applications/${PKG_NAME} package/${PKG_NAME}
 
+      - name: Move LUCI_DEPENDS to LUCI_EXTRA_DEPENDS (metadata only, skip building deps)
+        working-directory: sdk
+        run: |
+          python3 - <<'PY'
+          import os, re
+          p = f"feeds/luci/applications/{os.environ['PKG_NAME']}/Makefile"
+          s = open(p).read()
+          m = re.search(r'^LUCI_DEPENDS:=(?:[^\n]*\\\n)*[^\n]*\n?', s, re.M)
+          if not m:
+              print("LUCI_DEPENDS nggak ada, skip"); raise SystemExit
+          deps = [d.lstrip('+') for d in m.group(0).split(':=', 1)[1].replace('\\', ' ').split()]
+          s = s.replace(m.group(0), '', 1)
+          e = re.search(r'^LUCI_EXTRA_DEPENDS:=(.*)$', s, re.M)
+          if e:
+              old = e.group(1).strip()
+              new = ', '.join(deps + ([old] if old else []))
+              s = s.replace(e.group(0), f'LUCI_EXTRA_DEPENDS:={new}', 1)
+          else:
+              s = s.replace('include $(TOPDIR)/feeds/luci/luci.mk',
+                            f'LUCI_EXTRA_DEPENDS:={", ".join(deps)}\ninclude $(TOPDIR)/feeds/luci/luci.mk', 1)
+          open(p, 'w').write(s)
+          PY
+          grep -n 'DEPENDS' feeds/luci/applications/${PKG_NAME}/Makefile
+
       - name: Build package only
         working-directory: sdk
         run: |
           make defconfig
-          for i in 1 2 3; do
-            make package/${PKG_NAME}/compile V=s -j1 && break
-            echo "Build attempt $i failed, retrying in 15s..."
-            sleep 15
-          done
+          make package/${PKG_NAME}/compile -j"$(nproc)" \
+            || make package/${PKG_NAME}/compile -j1 V=s
 
       - name: Collect built package
         run: |
